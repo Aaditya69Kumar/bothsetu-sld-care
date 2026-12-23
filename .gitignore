@@ -27,6 +27,7 @@ __pycache__/
 venv/
 
 # Mobile / Node / Expo build artifacts
+mobile/android/
 node_modules/
 **/node_modules/
 .expo/
