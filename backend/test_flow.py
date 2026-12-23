@@ -869,6 +869,117 @@ def test_email_otp_deliverability_and_webhook():
         _cleanup_test_artifacts(emails=[webhook_email], phones=[], child_names=[], verification_ids=verification_ids)
 
 
+def test_twilio_verify_and_messaging_sid():
+    import json
+    import urllib.parse
+    import urllib.request
+    ts = int(time.time() * 1000)
+    verify_phone = f"+91977{ts % 10000000:07d}"
+    msg_phone = f"+91966{ts % 10000000:07d}"
+    orig_supabase = db_mod.supabase_client
+    orig_urlopen = urllib.request.urlopen
+    orig_env = {
+        k: os.environ.get(k)
+        for k in (
+            "TWILIO_ACCOUNT_SID",
+            "TWILIO_AUTH_TOKEN",
+            "TWILIO_VERIFY_SERVICE_SID",
+            "TWILIO_VERIFY_CHANNEL",
+            "TWILIO_MESSAGING_SERVICE_SID",
+            "TWILIO_FROM_NUMBER",
+            "OTP_PROVIDER",
+        )
+    }
+    twilio_calls = []
+    verification_ids = []
+
+    class FakeResp:
+        def __init__(self, payload: dict):
+            self._payload = json.dumps(payload).encode("utf-8")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def read(self):
+            return self._payload
+
+    def fake_urlopen(req, timeout=15):
+        parsed = urllib.parse.parse_qs(req.data.decode("utf-8"))
+        twilio_calls.append({"url": req.full_url, "params": {k: v[0] for k, v in parsed.items()}})
+        if req.full_url.endswith("/VerificationCheck"):
+            code = parsed.get("Code", [""])[0]
+            return FakeResp({"status": "approved" if code == "112233" else "pending"})
+        return FakeResp({"sid": "SM_FAKE_123", "status": "pending"})
+
+    try:
+        db_mod.supabase_client = None
+        urllib.request.urlopen = fake_urlopen
+        os.environ["TWILIO_ACCOUNT_SID"] = "AC_TEST_123"
+        os.environ["TWILIO_AUTH_TOKEN"] = "auth_test_123"
+        os.environ["TWILIO_VERIFY_SERVICE_SID"] = "VA_TEST_123"
+        os.environ["TWILIO_VERIFY_CHANNEL"] = "sms"
+        os.environ.pop("OTP_PROVIDER", None)
+
+        print("\n=== 14. VERIFY TWILIO VERIFY + MESSAGING SERVICE SID SUPPORT ===")
+        req1 = request_signup_otp(
+            SignupOtpRequest(
+                name="Twilio Verify User",
+                contact_type="phone",
+                phone=verify_phone,
+                password="password123",
+                role="Parent",
+            )
+        )
+        verification_ids.append(req1["verification_id"])
+        assert req1["delivery_mode"] == "sms"
+        assert req1["dev_otp"] is None
+        assert twilio_calls[-1]["url"].endswith("/Services/VA_TEST_123/Verifications")
+
+        res1 = resend_signup_otp(SignupOtpResend(verification_id=req1["verification_id"]))
+        assert res1["delivery_mode"] == "sms"
+        assert len(twilio_calls) == 2
+
+        try:
+            verify_signup_otp(SignupOtpVerify(verification_id=req1["verification_id"], otp="000000"))
+            raise AssertionError("Wrong Twilio Verify code should have failed")
+        except HTTPException as exc:
+            assert exc.status_code == 400
+
+        ver1 = verify_signup_otp(SignupOtpVerify(verification_id=req1["verification_id"], otp="112233"))
+        assert ver1["user"]["phone"] == verify_phone
+        assert ver1["user"]["is_verified"] is True
+
+        # Also test MessagingServiceSid fallback when Verify SID is unset
+        os.environ.pop("TWILIO_VERIFY_SERVICE_SID", None)
+        os.environ.pop("TWILIO_FROM_NUMBER", None)
+        os.environ["TWILIO_MESSAGING_SERVICE_SID"] = "MG_TEST_999"
+        req2 = request_signup_otp(
+            SignupOtpRequest(
+                name="Messaging SID User",
+                contact_type="phone",
+                phone=msg_phone,
+                password="password123",
+                role="Parent",
+            )
+        )
+        verification_ids.append(req2["verification_id"])
+        assert twilio_calls[-1]["url"].endswith("/Accounts/AC_TEST_123/Messages.json")
+        assert twilio_calls[-1]["params"]["MessagingServiceSid"] == "MG_TEST_999"
+        print("✓ Twilio Verify send/resend/check and MessagingServiceSid verified!")
+    finally:
+        urllib.request.urlopen = orig_urlopen
+        db_mod.supabase_client = orig_supabase
+        for k, v in orig_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        _cleanup_test_artifacts(emails=[], phones=[verify_phone, msg_phone], child_names=[], verification_ids=verification_ids)
+
+
 if __name__ == "__main__":
     test_full_flow()
     test_otp_email_and_phone_auth()
@@ -877,3 +988,4 @@ if __name__ == "__main__":
     test_persistent_non_expiring_login_session()
     test_blocked_smtp_falls_back_cleanly()
     test_email_otp_deliverability_and_webhook()
+    test_twilio_verify_and_messaging_sid()

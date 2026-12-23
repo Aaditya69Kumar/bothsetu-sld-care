@@ -373,18 +373,11 @@ def _dispatch_email_smtp(contact_value: str, otp_code: str, user_name: str) -> b
         raise ValueError(f"Email delivery failed: {smtp_err}") from smtp_err
 
 
-def _dispatch_sms_twilio(contact_value: str, otp_code: str) -> None:
-    sid = os.getenv("TWILIO_ACCOUNT_SID", "").strip()
-    token = os.getenv("TWILIO_AUTH_TOKEN", "").strip()
-    from_num = os.getenv("TWILIO_FROM_NUMBER", "").strip()
-    body = urllib.parse.urlencode({
-        "To": contact_value,
-        "From": from_num,
-        "Body": f"Your BodhSetu verification code is {otp_code}. Valid for {OTP_TTL_SECONDS // 60} minutes.",
-    }).encode("utf-8")
+def _twilio_post(url: str, sid: str, token: str, params: Dict[str, str], action_label: str) -> Dict[str, Any]:
+    body = urllib.parse.urlencode(params).encode("utf-8")
     auth = base64.b64encode(f"{sid}:{token}".encode("utf-8")).decode("ascii")
     req = urllib.request.Request(
-        f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json",
+        url,
         data=body,
         headers={
             "Authorization": f"Basic {auth}",
@@ -394,17 +387,93 @@ def _dispatch_sms_twilio(contact_value: str, otp_code: str) -> None:
     )
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
-            resp.read()
-        print(f"[OTP] Sent Twilio SMS OTP to {contact_value}")
+            raw = resp.read().decode("utf-8", errors="ignore").strip()
+            return json.loads(raw) if raw else {}
     except urllib.error.HTTPError as e:
         err_text = e.read().decode("utf-8", errors="ignore")
         try:
-            err_msg = json.loads(err_text).get("message") or err_text
+            err_json = json.loads(err_text)
+            err_code = str(err_json.get("code") or "")
+            err_msg = err_json.get("message") or err_text
+            if err_code == "21608":
+                err_msg = (
+                    "Twilio Trial accounts can only send SMS to Verified Caller IDs. "
+                    "Add this number in Twilio Console -> Verified Caller IDs, upgrade Twilio, "
+                    "or use Twilio Verify / Fast2SMS."
+                )
         except Exception:
             err_msg = err_text or str(e)
-        raise ValueError(f"SMS delivery failed via Twilio: {err_msg}")
+        raise ValueError(f"{action_label} via Twilio failed: {err_msg}")
     except (urllib.error.URLError, TimeoutError, OSError) as e:
         raise ValueError(f"Network error contacting Twilio SMS service: {e}")
+
+
+def _is_twilio_verify_configured() -> bool:
+    _reload_env_if_changed()
+    if os.getenv("OTP_PROVIDER", "").strip().lower() in ("demo", "supabase"):
+        return False
+    return bool(
+        os.getenv("TWILIO_ACCOUNT_SID", "").strip()
+        and os.getenv("TWILIO_AUTH_TOKEN", "").strip()
+        and os.getenv("TWILIO_VERIFY_SERVICE_SID", "").strip()
+    )
+
+
+def _dispatch_twilio_verify_send(contact_value: str) -> str:
+    sid = os.getenv("TWILIO_ACCOUNT_SID", "").strip()
+    token = os.getenv("TWILIO_AUTH_TOKEN", "").strip()
+    verify_sid = os.getenv("TWILIO_VERIFY_SERVICE_SID", "").strip()
+    channel = (os.getenv("TWILIO_VERIFY_CHANNEL", "sms").strip().lower() or "sms")
+    if channel not in ("sms", "whatsapp"):
+        channel = "sms"
+    _twilio_post(
+        f"https://verify.twilio.com/v2/Services/{verify_sid}/Verifications",
+        sid,
+        token,
+        {"To": contact_value, "Channel": channel},
+        "Phone OTP send",
+    )
+    print(f"[OTP] Sent Twilio Verify ({channel}) OTP to {contact_value}")
+    return channel
+
+
+def _check_twilio_verify_code(contact_value: str, otp_code: str) -> bool:
+    sid = os.getenv("TWILIO_ACCOUNT_SID", "").strip()
+    token = os.getenv("TWILIO_AUTH_TOKEN", "").strip()
+    verify_sid = os.getenv("TWILIO_VERIFY_SERVICE_SID", "").strip()
+    if not (sid and token and verify_sid):
+        raise ValueError("Twilio Verify credentials are missing on the server.")
+    res = _twilio_post(
+        f"https://verify.twilio.com/v2/Services/{verify_sid}/VerificationCheck",
+        sid,
+        token,
+        {"To": contact_value, "Code": otp_code},
+        "Phone OTP check",
+    )
+    return str(res.get("status") or "").lower() == "approved"
+
+
+def _dispatch_sms_twilio(contact_value: str, otp_code: str) -> None:
+    sid = os.getenv("TWILIO_ACCOUNT_SID", "").strip()
+    token = os.getenv("TWILIO_AUTH_TOKEN", "").strip()
+    from_num = os.getenv("TWILIO_FROM_NUMBER", "").strip()
+    msg_sid = os.getenv("TWILIO_MESSAGING_SERVICE_SID", "").strip()
+    params: Dict[str, str] = {
+        "To": contact_value,
+        "Body": f"Your BodhSetu verification code is {otp_code}. Valid for {OTP_TTL_SECONDS // 60} minutes.",
+    }
+    if msg_sid:
+        params["MessagingServiceSid"] = msg_sid
+    else:
+        params["From"] = from_num
+    _twilio_post(
+        f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json",
+        sid,
+        token,
+        params,
+        "SMS delivery",
+    )
+    print(f"[OTP] Sent Twilio SMS OTP to {contact_value}")
 
 
 def _dispatch_sms_fast2sms(contact_value: str, otp_code: str) -> None:
@@ -507,7 +576,8 @@ def _dispatch_local_otp(contact_type: str, contact_value: str, otp_code: str, us
     sid = os.getenv("TWILIO_ACCOUNT_SID", "").strip()
     token = os.getenv("TWILIO_AUTH_TOKEN", "").strip()
     from_num = os.getenv("TWILIO_FROM_NUMBER", "").strip()
-    if sid and token and from_num:
+    msg_sid = os.getenv("TWILIO_MESSAGING_SERVICE_SID", "").strip()
+    if sid and token and (from_num or msg_sid):
         _dispatch_sms_twilio(contact_value, otp_code)
         return "sms", None
 
@@ -1010,9 +1080,12 @@ class Database:
         otp_code = _generate_otp()
         otp_hash = _hash_otp(verification_id, otp_code)
 
-        # 1. Try direct configured SMTP (email) or Twilio / Fast2SMS (phone) first
-        local_sent = _dispatch_local_otp(contact_type, contact_value, otp_code, name)
-        if local_sent is not None:
+        # 1. Try Twilio Verify (best for India +91 DLT), then direct configured SMTP / SMS / webhook
+        if contact_type == "phone" and _is_twilio_verify_configured():
+            delivery_provider = "twilio_verify"
+            delivery_mode = _dispatch_twilio_verify_send(contact_value)
+            otp_hash = "TWILIO_VERIFY_MANAGED"
+        elif (local_sent := _dispatch_local_otp(contact_type, contact_value, otp_code, name)) is not None:
             delivery_mode, dev_otp = local_sent
         else:
             # 2. Try Supabase Auth native OTP delivery unless explicitly running offline demo mode
@@ -1160,7 +1233,20 @@ class Database:
         dev_otp: Optional[str] = None
         cooldown_seconds = OTP_RESEND_COOLDOWN_SECONDS
 
-        if delivery_provider == "supabase_auth":
+        if delivery_provider == "twilio_verify":
+            delivery_mode = _dispatch_twilio_verify_send(contact_value)
+            rec["attempts"] = 0
+            rec["expires_at"] = expires_at
+            save_data(data)
+            if supabase_client:
+                try:
+                    supabase_client.table("otp_verifications").update({
+                        "attempts": 0,
+                        "expires_at": expires_at,
+                    }).eq("id", verification_id).execute()
+                except Exception as e:
+                    print(f"[NOTE] Supabase OTP resend sync: {e}")
+        elif delivery_provider == "supabase_auth":
             supa_auth = _new_supabase_auth_client()
             if supa_auth is None:
                 raise ValueError("Supabase client is not configured.")
@@ -1255,13 +1341,30 @@ class Database:
         delivery_provider = pending_user.get("delivery_provider", "local")
 
         clean_code = re.sub(r"\s+", "", otp_code or "")
-        if delivery_provider == "supabase_auth":
-            if not re.match(r"^\d{6,10}$", clean_code):
-                raise ValueError("Please enter the verification OTP code (6 to 8 digits).")
+        if delivery_provider in ("supabase_auth", "twilio_verify"):
+            if not re.match(r"^\d{4,10}$", clean_code):
+                raise ValueError("Please enter the verification OTP code (6 digits).")
         elif not re.match(r"^\d{6}$", clean_code):
             raise ValueError("Please enter the 6-digit OTP code.")
 
-        if delivery_provider == "supabase_auth":
+        if delivery_provider == "twilio_verify":
+            approved = _check_twilio_verify_code(contact_value, clean_code)
+            if not approved:
+                new_attempts = attempts + 1
+                rec["attempts"] = new_attempts
+                save_data(data)
+                if supabase_client:
+                    try:
+                        supabase_client.table("otp_verifications").update({
+                            "attempts": new_attempts,
+                        }).eq("id", verification_id).execute()
+                    except Exception:
+                        pass
+                remaining = max(0, OTP_MAX_ATTEMPTS - new_attempts)
+                if remaining == 0:
+                    raise ValueError("Invalid OTP code. Maximum attempts reached — please tap Resend OTP.")
+                raise ValueError(f"Invalid or expired OTP code. {remaining} attempt{'s' if remaining != 1 else ''} remaining.")
+        elif delivery_provider == "supabase_auth":
             supa_auth = _new_supabase_auth_client()
             if supa_auth is None:
                 raise ValueError("Supabase client is not configured.")
