@@ -690,6 +690,9 @@ def test_blocked_smtp_falls_back_cleanly():
     orig_user = os.environ.get("SMTP_USER")
     orig_pass = os.environ.get("SMTP_PASS")
     orig_provider = os.environ.get("OTP_PROVIDER")
+    orig_webhook = os.environ.get("EMAIL_WEBHOOK_URL")
+    orig_brevo = os.environ.get("BREVO_API_KEY")
+    orig_resend = os.environ.get("RESEND_API_KEY")
     verification_ids = []
 
     class BlockedSMTP:
@@ -705,7 +708,8 @@ def test_blocked_smtp_falls_back_cleanly():
         os.environ["SMTP_HOST"] = "smtp.gmail.com"
         os.environ["SMTP_USER"] = "sender@gmail.com"
         os.environ["SMTP_PASS"] = "dummy-app-pass"
-        os.environ.pop("OTP_PROVIDER", None)
+        for k in ("OTP_PROVIDER", "EMAIL_WEBHOOK_URL", "BREVO_API_KEY", "RESEND_API_KEY"):
+            os.environ.pop(k, None)
         smtplib.SMTP = BlockedSMTP
         db_mod._new_supabase_auth_client = lambda: SimpleNamespace(auth=FakeAuth())
 
@@ -727,12 +731,142 @@ def test_blocked_smtp_falls_back_cleanly():
         smtplib.SMTP = orig_smtp
         db_mod._new_supabase_auth_client = orig_factory
         db_mod.supabase_client = orig_supabase
-        for k, v in [("SMTP_HOST", orig_host), ("SMTP_USER", orig_user), ("SMTP_PASS", orig_pass), ("OTP_PROVIDER", orig_provider)]:
+        for k, v in [
+            ("SMTP_HOST", orig_host),
+            ("SMTP_USER", orig_user),
+            ("SMTP_PASS", orig_pass),
+            ("OTP_PROVIDER", orig_provider),
+            ("EMAIL_WEBHOOK_URL", orig_webhook),
+            ("BREVO_API_KEY", orig_brevo),
+            ("RESEND_API_KEY", orig_resend),
+        ]:
             if v is None:
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
         _cleanup_test_artifacts(emails=[fallback_email], phones=[], child_names=[], verification_ids=verification_ids)
+
+
+def test_email_otp_deliverability_and_webhook():
+    import json
+    import smtplib
+    import urllib.request
+    from types import SimpleNamespace
+    ts = int(time.time() * 1000)
+    webhook_email = f"webhook_{ts}@bodhsetu.org"
+    orig_supabase = db_mod.supabase_client
+    orig_smtp = smtplib.SMTP
+    orig_urlopen = urllib.request.urlopen
+    orig_env = {
+        k: os.environ.get(k)
+        for k in ("EMAIL_WEBHOOK_URL", "EMAIL_WEBHOOK_SECRET", "OTP_PROVIDER", "SMTP_HOST", "SMTP_USER", "SMTP_PASS", "SMTP_FROM", "SMTP_REPLY_TO")
+    }
+    captured_smtp = []
+    captured_webhook = []
+    verification_ids = []
+
+    class CaptureSMTP:
+        def __init__(self, host, port, timeout=6):
+            self.host = host
+            self.port = port
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def starttls(self):
+            pass
+
+        def login(self, user, pwd):
+            pass
+
+        def send_message(self, msg):
+            captured_smtp.append(msg)
+
+    class FakeResp:
+        def __init__(self, payload: bytes):
+            self._payload = payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def read(self):
+            return self._payload
+
+    def fake_urlopen(req, timeout=15):
+        captured_webhook.append({
+            "url": req.full_url,
+            "data": json.loads(req.data.decode("utf-8")),
+        })
+        return FakeResp(b'{"ok":true}')
+
+    try:
+        db_mod.supabase_client = None
+        smtplib.SMTP = CaptureSMTP
+        os.environ["SMTP_HOST"] = "smtp.gmail.com"
+        os.environ["SMTP_USER"] = "sender@gmail.com"
+        os.environ["SMTP_PASS"] = "dummy-pass"
+        os.environ["SMTP_FROM"] = "BodhSetu Team <sender@gmail.com>"
+        os.environ["SMTP_REPLY_TO"] = "support@gmail.com"
+
+        print("\n=== 13. VERIFY EMAIL OTP HEADERS, HTML HYGIENE & HTTPS WEBHOOK ===")
+        sent = db_mod._dispatch_email_smtp("parent@example.com", "482910", "Aarav <Parent>")
+        assert sent is True
+        assert len(captured_smtp) == 1
+        msg = captured_smtp[0]
+        assert msg["Reply-To"] == "support@gmail.com"
+        assert msg["Date"]
+        assert "@gmail.com>" in msg["Message-ID"]
+        assert msg["X-Entity-Ref-ID"]
+        html_part = msg.get_body(preferencelist=("html",)).get_content()
+        assert "<!DOCTYPE html>" in html_part
+        assert "Aarav &lt;Parent&gt;" in html_part
+        assert "482910" in html_part
+        assert "BodhSetu" in html_part
+
+        urllib.request.urlopen = fake_urlopen
+        os.environ["EMAIL_WEBHOOK_URL"] = "https://script.google.com/macros/s/fake-id/exec"
+        os.environ["EMAIL_WEBHOOK_SECRET"] = "top-secret-key"
+        os.environ.pop("OTP_PROVIDER", None)
+
+        res = request_signup_otp(
+            SignupOtpRequest(
+                name="Webhook Parent",
+                contact_type="email",
+                email=webhook_email,
+                password="password123",
+                role="Parent",
+            )
+        )
+        verification_ids.append(res["verification_id"])
+        assert res["delivery_mode"] == "email"
+        assert res["dev_otp"] is None
+        assert len(captured_webhook) == 1
+        wh_data = captured_webhook[0]["data"]
+        assert wh_data["to"] == webhook_email
+        assert wh_data["secret"] == "top-secret-key"
+        assert len(wh_data["otp"]) == 6 and wh_data["otp"].isdigit()
+        assert "<!DOCTYPE html>" in wh_data["html"]
+
+        verified = verify_signup_otp(SignupOtpVerify(verification_id=res["verification_id"], otp=wh_data["otp"]))
+        assert verified["user"]["email"] == webhook_email
+        assert verified["user"]["is_verified"] is True
+        print("✓ RFC email headers, XSS-safe transactional HTML, and HTTPS webhook OTP verified!")
+    finally:
+        smtplib.SMTP = orig_smtp
+        urllib.request.urlopen = orig_urlopen
+        db_mod.supabase_client = orig_supabase
+        for k, v in orig_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        _cleanup_test_artifacts(emails=[webhook_email], phones=[], child_names=[], verification_ids=verification_ids)
 
 
 if __name__ == "__main__":
@@ -742,3 +876,4 @@ if __name__ == "__main__":
     test_games_progress_and_history()
     test_persistent_non_expiring_login_session()
     test_blocked_smtp_falls_back_cleanly()
+    test_email_otp_deliverability_and_webhook()

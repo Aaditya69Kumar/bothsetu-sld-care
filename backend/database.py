@@ -3,6 +3,7 @@ import json
 import uuid
 import re
 import hmac
+import html
 import hashlib
 import secrets
 import smtplib
@@ -10,6 +11,7 @@ import base64
 import urllib.request
 import urllib.parse
 from email.message import EmailMessage
+from email.utils import formatdate, make_msgid, parseaddr
 from typing import Dict, Any, List, Optional, Tuple
 from datetime import datetime, timedelta, timezone
 from dotenv import load_dotenv
@@ -115,18 +117,132 @@ def _generate_otp() -> str:
     return f"{secrets.randbelow(1000000):06d}"
 
 
-def _build_otp_email_html(otp_code: str, user_name: str) -> str:
-    return f"""
-        <div style="font-family: Arial, sans-serif; max-width: 480px; margin: 0 auto; padding: 24px; background: #FAFDF9; border: 1px solid #DCE8D9; border-radius: 16px;">
-          <h2 style="color: #2D5A43; margin-top: 0;">Verify your BodhSetu account</h2>
-          <p style="color: #37493D; font-size: 15px;">Hi {user_name or 'there'},</p>
-          <p style="color: #37493D; font-size: 15px;">Use this 6-digit verification code to finish creating your account:</p>
-          <div style="font-size: 28px; font-weight: bold; letter-spacing: 6px; color: #1F2937; background: #FFFFFF; border: 1px solid #DCE5D8; border-radius: 12px; padding: 14px 20px; text-align: center; margin: 18px 0;">
-            {otp_code}
-          </div>
-          <p style="color: #5C6E61; font-size: 13px; margin-bottom: 0;">This code expires in {OTP_TTL_SECONDS // 60} minutes. Do not share it with anyone.</p>
-        </div>
-        """
+def _extract_email_addr(raw: str) -> str:
+    _, addr = parseaddr((raw or "").strip())
+    return addr.strip().lower()
+
+
+def _warn_if_freemail_dmarc(sender_email: str, provider_name: str) -> None:
+    addr = _extract_email_addr(sender_email)
+    if "@" not in addr:
+        return
+    domain = addr.split("@", 1)[1]
+    if domain in ("gmail.com", "googlemail.com", "yahoo.com", "outlook.com", "hotmail.com", "live.com"):
+        print(
+            f"[OTP WARNING] Sending via {provider_name} with From '{addr}' fails DMARC alignment "
+            f"and often lands in Spam. Use a verified custom domain (SPF/DKIM/DMARC) or EMAIL_WEBHOOK_URL."
+        )
+
+
+def _build_otp_email_subject(user_name: str) -> str:
+    clean_name = (user_name or "").strip()
+    if clean_name:
+        return f"BodhSetu verification code for {clean_name}"
+    return "Your BodhSetu verification code"
+
+
+def _build_otp_email_text(otp_code: str, user_name: str, contact_value: str = "") -> str:
+    clean_name = (user_name or "").strip() or "there"
+    ttl_mins = OTP_TTL_SECONDS // 60
+    reason_line = (
+        f"You are receiving this email because {contact_value} was entered to create a BodhSetu — SLD Care account.\n"
+        if contact_value
+        else "You are receiving this email because someone started creating a BodhSetu — SLD Care account with this address.\n"
+    )
+    return (
+        f"Hi {clean_name},\n\n"
+        f"Your BodhSetu verification code is: {otp_code}\n\n"
+        f"Enter this 6-digit code in the BodhSetu mobile app within {ttl_mins} minutes to complete your registration.\n\n"
+        f"{reason_line}"
+        "If you did not request this account, you can safely ignore this message.\n\n"
+        "— BodhSetu Team (Specific Learning Disabilities Support App)\n"
+    )
+
+
+def _build_otp_email_html(otp_code: str, user_name: str, contact_value: str = "") -> str:
+    safe_name = html.escape((user_name or "").strip() or "there")
+    safe_code = html.escape(otp_code)
+    safe_email = html.escape(contact_value or "this email address")
+    ttl_mins = OTP_TTL_SECONDS // 60
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BodhSetu Sign-Up Verification Code</title>
+</head>
+<body style="margin: 0; padding: 24px 12px; background-color: #F4F7F3; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; color: #1F2937;">
+  <span style="display: none !important; visibility: hidden; opacity: 0; color: transparent; height: 0; width: 0; overflow: hidden;">
+    Your BodhSetu sign-up verification code is {safe_code} (valid for {ttl_mins} minutes).
+  </span>
+  <div style="max-width: 520px; margin: 0 auto; background-color: #FFFFFF; border: 1px solid #DCE8D9; border-radius: 16px; overflow: hidden;">
+    <div style="background-color: #2D5A43; padding: 18px 24px; color: #FFFFFF;">
+      <p style="margin: 0; font-size: 16px; font-weight: 700; letter-spacing: 0.3px;">BodhSetu &mdash; SLD Care App</p>
+      <p style="margin: 4px 0 0; font-size: 12px; color: #D7EAE0;">Bridging Learning with Care</p>
+    </div>
+    <div style="padding: 24px;">
+      <p style="margin: 0 0 12px; font-size: 15px; line-height: 1.5; color: #24332A;">Hi {safe_name},</p>
+      <p style="margin: 0 0 16px; font-size: 15px; line-height: 1.55; color: #37493D;">
+        Use the 6-digit verification code below in the BodhSetu app to confirm your email and finish creating your account:
+      </p>
+      <div style="margin: 20px 0; padding: 16px 20px; background-color: #FAFDF9; border: 1px solid #D5E4D3; border-radius: 12px; text-align: center;">
+        <span style="font-size: 26px; font-weight: 700; letter-spacing: 5px; color: #1B3B2B; font-family: 'Courier New', Courier, monospace;">{safe_code}</span>
+      </div>
+      <p style="margin: 0 0 16px; font-size: 13px; line-height: 1.5; color: #4B5E52;">
+        This code remains valid for <strong>{ttl_mins} minutes</strong>. Please enter it directly inside the BodhSetu app.
+      </p>
+      <hr style="border: none; border-top: 1px solid #E8EFE6; margin: 20px 0 14px;" />
+      <p style="margin: 0; font-size: 12px; line-height: 1.5; color: #6B7B70;">
+        You received this automated message because <strong>{safe_email}</strong> was entered on the BodhSetu sign-up screen. If this was not you, please disregard this email.
+      </p>
+    </div>
+  </div>
+</body>
+</html>"""
+
+
+def _dispatch_email_webhook(contact_value: str, otp_code: str, user_name: str) -> None:
+    webhook_url = os.getenv("EMAIL_WEBHOOK_URL", "").strip()
+    webhook_secret = os.getenv("EMAIL_WEBHOOK_SECRET", "").strip()
+    sender_name = os.getenv("EMAIL_WEBHOOK_FROM_NAME", "").strip() or "BodhSetu Team"
+    payload = json.dumps({
+        "to": contact_value,
+        "name": user_name or "",
+        "senderName": sender_name,
+        "subject": _build_otp_email_subject(user_name),
+        "html": _build_otp_email_html(otp_code, user_name, contact_value),
+        "text": _build_otp_email_text(otp_code, user_name, contact_value),
+        "otp": otp_code,
+        "secret": webhook_secret,
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        webhook_url,
+        data=payload,
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "BodhSetu-API/1.0",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw_body = resp.read().decode("utf-8", errors="ignore").strip()
+        if raw_body:
+            try:
+                parsed = json.loads(raw_body)
+                if isinstance(parsed, dict) and parsed.get("ok") is False:
+                    raise ValueError(parsed.get("error") or "Email webhook rejected request.")
+            except json.JSONDecodeError:
+                pass
+        print(f"[OTP] Sent Webhook email OTP to {contact_value}")
+    except ValueError:
+        raise
+    except urllib.error.HTTPError as e:
+        err_text = e.read().decode("utf-8", errors="ignore")
+        raise ValueError(f"Email webhook delivery failed: {err_text or e}")
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        raise ValueError(f"Network error contacting email webhook service: {e}")
 
 
 def _dispatch_email_resend(contact_value: str, otp_code: str, user_name: str) -> None:
@@ -136,17 +252,19 @@ def _dispatch_email_resend(contact_value: str, otp_code: str, user_name: str) ->
         or os.getenv("SMTP_FROM", "").strip()
         or "BodhSetu Team <onboarding@resend.dev>"
     )
-    payload = json.dumps({
+    reply_to = os.getenv("SMTP_REPLY_TO", "").strip() or _extract_email_addr(from_addr)
+    _warn_if_freemail_dmarc(from_addr, "Resend")
+    body_obj: Dict[str, Any] = {
         "from": from_addr,
         "to": [contact_value],
-        "subject": "Your BodhSetu verification code",
-        "html": _build_otp_email_html(otp_code, user_name),
-        "text": (
-            f"Hi {user_name or 'there'},\n\n"
-            f"Your BodhSetu verification code is: {otp_code}\n\n"
-            f"This code expires in {OTP_TTL_SECONDS // 60} minutes.\n"
-        ),
-    }).encode("utf-8")
+        "subject": _build_otp_email_subject(user_name),
+        "html": _build_otp_email_html(otp_code, user_name, contact_value),
+        "text": _build_otp_email_text(otp_code, user_name, contact_value),
+        "headers": {"X-Entity-Ref-ID": str(uuid.uuid4())},
+    }
+    if reply_to:
+        body_obj["reply_to"] = reply_to
+    payload = json.dumps(body_obj).encode("utf-8")
     req = urllib.request.Request(
         "https://api.resend.com/emails",
         data=payload,
@@ -177,16 +295,16 @@ def _dispatch_email_brevo(contact_value: str, otp_code: str, user_name: str) -> 
     sender_name = os.getenv("BREVO_SENDER_NAME", "").strip() or "BodhSetu Team"
     if not sender_email:
         raise ValueError("BREVO_SENDER_EMAIL (or SMTP_USER) must be set when using BREVO_API_KEY.")
+    reply_to = os.getenv("SMTP_REPLY_TO", "").strip() or sender_email
+    _warn_if_freemail_dmarc(sender_email, "Brevo")
     payload = json.dumps({
         "sender": {"name": sender_name, "email": sender_email},
+        "replyTo": {"name": sender_name, "email": reply_to},
         "to": [{"email": contact_value, "name": user_name or contact_value}],
-        "subject": "Your BodhSetu verification code",
-        "htmlContent": _build_otp_email_html(otp_code, user_name),
-        "textContent": (
-            f"Hi {user_name or 'there'},\n\n"
-            f"Your BodhSetu verification code is: {otp_code}\n\n"
-            f"This code expires in {OTP_TTL_SECONDS // 60} minutes.\n"
-        ),
+        "subject": _build_otp_email_subject(user_name),
+        "htmlContent": _build_otp_email_html(otp_code, user_name, contact_value),
+        "textContent": _build_otp_email_text(otp_code, user_name, contact_value),
+        "headers": {"X-Entity-Ref-ID": str(uuid.uuid4())},
     }).encode("utf-8")
     req = urllib.request.Request(
         "https://api.brevo.com/v3/smtp/email",
@@ -215,17 +333,22 @@ def _dispatch_email_smtp(contact_value: str, otp_code: str, user_name: str) -> b
     smtp_pass = os.getenv("SMTP_PASS", "").strip()
     smtp_port = int((os.getenv("SMTP_PORT", "587") or "587").strip())
     smtp_from = os.getenv("SMTP_FROM", "").strip() or f"BodhSetu Team <{smtp_user}>"
+    sender_addr = _extract_email_addr(smtp_from) or _extract_email_addr(smtp_user)
+    sender_domain = sender_addr.split("@", 1)[1] if "@" in sender_addr else None
+    reply_to = os.getenv("SMTP_REPLY_TO", "").strip() or sender_addr
 
     msg = EmailMessage()
-    msg["Subject"] = "Your BodhSetu verification code"
+    msg["Subject"] = _build_otp_email_subject(user_name)
     msg["From"] = smtp_from
     msg["To"] = contact_value
-    msg.set_content(
-        f"Hi {user_name or 'there'},\n\n"
-        f"Your BodhSetu verification code is: {otp_code}\n\n"
-        f"This code expires in {OTP_TTL_SECONDS // 60} minutes.\n"
-    )
-    msg.add_alternative(_build_otp_email_html(otp_code, user_name), subtype="html")
+    if reply_to:
+        msg["Reply-To"] = reply_to
+    msg["Date"] = formatdate(localtime=True)
+    msg["Message-ID"] = make_msgid(domain=sender_domain)
+    msg["X-Entity-Ref-ID"] = str(uuid.uuid4())
+    msg["X-Auto-Response-Suppress"] = "OOF, AutoReply"
+    msg.set_content(_build_otp_email_text(otp_code, user_name, contact_value))
+    msg.add_alternative(_build_otp_email_html(otp_code, user_name, contact_value), subtype="html")
     try:
         if smtp_port == 465:
             with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=6) as server:
@@ -364,6 +487,9 @@ def _dispatch_local_otp(contact_type: str, contact_value: str, otp_code: str, us
         return None
 
     if contact_type == "email":
+        if os.getenv("EMAIL_WEBHOOK_URL", "").strip():
+            _dispatch_email_webhook(contact_value, otp_code, user_name)
+            return "email", None
         if os.getenv("BREVO_API_KEY", "").strip():
             _dispatch_email_brevo(contact_value, otp_code, user_name)
             return "email", None
