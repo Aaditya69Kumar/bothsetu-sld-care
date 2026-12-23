@@ -2,11 +2,14 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Animated,
   Easing,
+  LayoutChangeEvent,
   Pressable,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Defs, LinearGradient, RadialGradient, Rect, Circle, Stop } from 'react-native-svg';
 import { ArrowRight } from 'lucide-react-native';
 import { useStore } from '../store/useStore';
@@ -17,8 +20,33 @@ let hasPlayedOpeningSplash = false;
 
 export default function GetStartedScreen() {
   const { setScreen } = useStore();
+  const insets = useSafeAreaInsets();
+  const { width: winW, height: winH } = useWindowDimensions();
+  const [containerSize, setContainerSize] = useState({ width: winW, height: winH });
   const skipLoading = hasPlayedOpeningSplash;
   const [isReady, setIsReady] = useState(skipLoading);
+
+  const handleRootLayout = (e: LayoutChangeEvent) => {
+    const { width, height } = e.nativeEvent.layout;
+    if (
+      width > 0 &&
+      height > 0 &&
+      (Math.abs(width - containerSize.width) > 1 ||
+        Math.abs(height - containerSize.height) > 1)
+    ) {
+      setContainerSize({ width, height });
+    }
+  };
+
+  const bgW = Math.max(1, containerSize.width || winW);
+  const bgH = Math.max(1, containerSize.height || winH);
+  const compact = bgH < 700 || bgW < 365;
+  const ringScale = Math.min(1.06, Math.max(0.72, Math.min(bgW / 380, bgH / 780)));
+  const outerSize = Math.round(248 * ringScale);
+  const middleSize = Math.round(214 * ringScale);
+  const emblemSize = Math.round(184 * ringScale);
+  const markSize = Math.round(160 * ringScale);
+  const glowRadius = Math.max(bgW, bgH) * 0.34;
 
   const logoScale = useRef(new Animated.Value(skipLoading ? 1 : 0.78)).current;
   const logoOpacity = useRef(new Animated.Value(skipLoading ? 1 : 0)).current;
@@ -164,40 +192,53 @@ export default function GetStartedScreen() {
   });
 
   return (
-    <View style={styles.root}>
-      {/* Fullscreen Warm Peach -> Cream -> Teal Splash Gradient */}
-      <Svg
-        width="100%"
-        height="100%"
-        viewBox="0 0 390 844"
-        preserveAspectRatio="xMidYMid slice"
-        style={StyleSheet.absoluteFillObject}
-      >
-        <Defs>
-          <LinearGradient id="openGrad" x1="0" y1="0" x2="0.82" y2="1">
-            <Stop offset="0%" stopColor="#E69E8E" />
-            <Stop offset="26%" stopColor="#F6D1B8" />
-            <Stop offset="56%" stopColor="#FAF2E7" />
-            <Stop offset="78%" stopColor="#D8E5DD" />
-            <Stop offset="100%" stopColor="#6D9D9C" />
-          </LinearGradient>
-          <RadialGradient id="centerGlow" cx="50%" cy="43%" rx="48%" ry="34%">
-            <Stop offset="0%" stopColor="#FFFBF7" stopOpacity="0.95" />
-            <Stop offset="65%" stopColor="#FFF8F0" stopOpacity="0.45" />
-            <Stop offset="100%" stopColor="#FFF8F0" stopOpacity="0" />
-          </RadialGradient>
-        </Defs>
-        <Rect x="0" y="0" width="390" height="844" fill="url(#openGrad)" />
-        <Circle cx="195" cy="360" r="240" fill="url(#centerGlow)" />
-      </Svg>
+    <View
+      onLayout={handleRootLayout}
+      style={[
+        styles.root,
+        {
+          paddingHorizontal: Math.max(20, Math.round(bgW * 0.068)),
+          paddingTop: insets.top + (compact ? 14 : 24),
+          paddingBottom: Math.max(insets.bottom + 14, compact ? 22 : 30),
+        },
+      ]}
+    >
+      {/* Fullscreen Warm Peach -> Cream -> Teal Splash Gradient sized to screen */}
+      <View pointerEvents="none" style={styles.bgLayer}>
+        <Svg
+          width={bgW}
+          height={bgH}
+          viewBox={`0 0 ${bgW} ${bgH}`}
+        >
+          <Defs>
+            <LinearGradient id="openGrad" x1="0" y1="0" x2="0.82" y2="1">
+              <Stop offset="0%" stopColor="#E69E8E" />
+              <Stop offset="26%" stopColor="#F6D1B8" />
+              <Stop offset="56%" stopColor="#FAF2E7" />
+              <Stop offset="78%" stopColor="#D4E3DB" />
+              <Stop offset="100%" stopColor="#5E8F8E" />
+            </LinearGradient>
+            <RadialGradient id="centerGlow" cx="50%" cy="43%" rx="48%" ry="34%">
+              <Stop offset="0%" stopColor="#FFFBF7" stopOpacity="0.95" />
+              <Stop offset="65%" stopColor="#FFF8F0" stopOpacity="0.45" />
+              <Stop offset="100%" stopColor="#FFF8F0" stopOpacity="0" />
+            </RadialGradient>
+          </Defs>
+          <Rect x={0} y={0} width={bgW} height={bgH} fill="url(#openGrad)" />
+          <Circle cx={bgW / 2} cy={bgH * 0.42} r={glowRadius} fill="url(#centerGlow)" />
+        </Svg>
+      </View>
 
       {/* Center Hero with Pulsing Halos & Floating Bodh Setu Emblem */}
       <View style={styles.centerStage}>
-        <View style={styles.haloWrapper}>
+        <View style={[styles.haloWrapper, { width: outerSize, height: outerSize }]}>
           <Animated.View
             style={[
               styles.outerRing,
               {
+                width: outerSize,
+                height: outerSize,
+                borderRadius: outerSize / 2,
                 opacity: outerRingOpacity,
                 transform: [{ scale: outerRingScale }],
               },
@@ -206,19 +247,27 @@ export default function GetStartedScreen() {
           <Animated.View
             style={[
               styles.middleRing,
-              { transform: [{ scale: innerRingScale }] },
+              {
+                width: middleSize,
+                height: middleSize,
+                borderRadius: middleSize / 2,
+                transform: [{ scale: innerRingScale }],
+              },
             ]}
           />
           <Animated.View
             style={[
               styles.emblemArchCard,
               {
+                width: emblemSize,
+                height: emblemSize,
+                borderRadius: emblemSize / 2,
                 opacity: logoOpacity,
                 transform: [{ scale: logoScale }, { translateY: floatY }],
               },
             ]}
           >
-            <BodhSetuMark size={162} showTile={false} />
+            <BodhSetuMark size={markSize} showTile={false} />
           </Animated.View>
         </View>
 
@@ -226,14 +275,19 @@ export default function GetStartedScreen() {
           style={[
             styles.brandBlock,
             {
+              marginTop: compact ? 12 : 18,
               opacity: textFade,
               transform: [{ translateY: textSlide }],
             },
           ]}
         >
-          <Text style={styles.brandTitle}>Bodh Setu</Text>
-          <Text style={styles.brandApp}>SLD CARE APP</Text>
-          <Text style={styles.brandDesc}>Specific Learning Disabilities Support</Text>
+          <Text style={[styles.brandTitle, compact && { fontSize: 31, lineHeight: 37 }]}>
+            Bodh Setu
+          </Text>
+          <Text style={[styles.brandApp, compact && { fontSize: 14 }]}>SLD CARE APP</Text>
+          <Text style={[styles.brandDesc, compact && { fontSize: 12.5 }]}>
+            Specific Learning Disabilities Support
+          </Text>
         </Animated.View>
       </View>
 
@@ -277,9 +331,15 @@ const styles = StyleSheet.create({
   root: {
     flex: 1,
     justifyContent: 'space-between',
-    paddingHorizontal: 26,
-    paddingTop: 36,
-    paddingBottom: 34,
+    backgroundColor: '#FAF2E7',
+    overflow: 'hidden',
+  },
+  bgLayer: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
   },
   centerStage: {
     flex: 1,
@@ -287,33 +347,22 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   haloWrapper: {
-    width: 248,
-    height: 248,
     alignItems: 'center',
     justifyContent: 'center',
   },
   outerRing: {
     position: 'absolute',
-    width: 248,
-    height: 248,
-    borderRadius: 124,
     borderWidth: 1.5,
     borderColor: 'rgba(255, 255, 255, 0.55)',
     backgroundColor: 'rgba(255, 250, 245, 0.16)',
   },
   middleRing: {
     position: 'absolute',
-    width: 214,
-    height: 214,
-    borderRadius: 107,
     borderWidth: 1.5,
     borderColor: 'rgba(255, 255, 255, 0.72)',
     backgroundColor: 'rgba(255, 251, 246, 0.34)',
   },
   emblemArchCard: {
-    width: 184,
-    height: 184,
-    borderRadius: 92,
     backgroundColor: 'rgba(255, 251, 247, 0.88)',
     alignItems: 'center',
     justifyContent: 'center',

@@ -96,19 +96,26 @@ export default function App() {
 
   if (Platform.OS === 'web') {
     return (
-      <View style={styles.webBackdrop}>
-        <View style={styles.webFrame}>
-          <OnboardingTourBanner />
-          <View style={styles.body}>{renderScreen()}</View>
+      <SafeAreaProvider>
+        <View style={styles.webBackdrop}>
+          <View style={styles.webFrame}>
+            <OnboardingTourBanner />
+            <View style={styles.body}>{renderScreen()}</View>
+          </View>
         </View>
-      </View>
+      </SafeAreaProvider>
     );
   }
 
+  const isEdgeToEdgeOpening = !isRestoringSession && currentScreen === 'get-started';
+
   return (
     <SafeAreaProvider>
-      <SafeAreaView style={styles.safe} edges={['top', 'left', 'right']}>
-        <StatusBar style="dark" />
+      <SafeAreaView
+        style={styles.safe}
+        edges={isEdgeToEdgeOpening ? ['left', 'right'] : ['top', 'bottom', 'left', 'right']}
+      >
+        <StatusBar style="dark" translucent backgroundColor="transparent" />
         <OnboardingTourBanner />
         <View style={styles.body}>{renderScreen()}</View>
       </SafeAreaView>
