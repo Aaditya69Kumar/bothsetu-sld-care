@@ -34,7 +34,7 @@ def root():
 
 @app.get("/health")
 def health_check():
-    return {"status": "ok"}
+    return {"status": "ok", "otp": Database.get_otp_diagnostics()}
 
 # --- AUTH ENDPOINTS ---
 @app.get("/api/auth/me")

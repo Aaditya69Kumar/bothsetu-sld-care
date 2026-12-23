@@ -408,8 +408,35 @@ def _twilio_post(url: str, sid: str, token: str, params: Dict[str, str], action_
         raise ValueError(f"Network error contacting Twilio SMS service: {e}")
 
 
-def _is_twilio_verify_configured() -> bool:
+def _raise_if_partial_twilio_config() -> None:
     _reload_env_if_changed()
+    if os.getenv("OTP_PROVIDER", "").strip().lower() in ("demo", "supabase"):
+        return
+    sid = os.getenv("TWILIO_ACCOUNT_SID", "").strip()
+    token = os.getenv("TWILIO_AUTH_TOKEN", "").strip()
+    verify_sid = os.getenv("TWILIO_VERIFY_SERVICE_SID", "").strip()
+    from_num = os.getenv("TWILIO_FROM_NUMBER", "").strip()
+    msg_sid = os.getenv("TWILIO_MESSAGING_SERVICE_SID", "").strip()
+    any_twilio = bool(sid or token or verify_sid or from_num or msg_sid)
+    if not any_twilio:
+        return
+    missing = []
+    if not sid:
+        missing.append("TWILIO_ACCOUNT_SID")
+    if not token:
+        missing.append("TWILIO_AUTH_TOKEN")
+    if sid and token and not (verify_sid or from_num or msg_sid):
+        missing.append("TWILIO_VERIFY_SERVICE_SID (or TWILIO_MESSAGING_SERVICE_SID / TWILIO_FROM_NUMBER)")
+    if missing:
+        raise ValueError(
+            "Incomplete Twilio configuration on server — missing: "
+            + ", ".join(missing)
+            + ". Add all required Twilio variables in Render Environment and redeploy."
+        )
+
+
+def _is_twilio_verify_configured() -> bool:
+    _raise_if_partial_twilio_config()
     if os.getenv("OTP_PROVIDER", "").strip().lower() in ("demo", "supabase"):
         return False
     return bool(
@@ -417,6 +444,61 @@ def _is_twilio_verify_configured() -> bool:
         and os.getenv("TWILIO_AUTH_TOKEN", "").strip()
         and os.getenv("TWILIO_VERIFY_SERVICE_SID", "").strip()
     )
+
+
+def _get_otp_diagnostics_dict() -> Dict[str, Any]:
+    _reload_env_if_changed()
+    override = os.getenv("OTP_PROVIDER", "").strip().lower() or None
+    sid = bool(os.getenv("TWILIO_ACCOUNT_SID", "").strip())
+    token = bool(os.getenv("TWILIO_AUTH_TOKEN", "").strip())
+    verify_sid = bool(os.getenv("TWILIO_VERIFY_SERVICE_SID", "").strip())
+    msg_sid = bool(os.getenv("TWILIO_MESSAGING_SERVICE_SID", "").strip())
+    from_num = bool(os.getenv("TWILIO_FROM_NUMBER", "").strip())
+    fast2sms = bool(os.getenv("FAST2SMS_API_KEY", "").strip())
+
+    sms_missing: List[str] = []
+    if sid or token or verify_sid or msg_sid or from_num:
+        if not sid:
+            sms_missing.append("TWILIO_ACCOUNT_SID")
+        if not token:
+            sms_missing.append("TWILIO_AUTH_TOKEN")
+        if not (verify_sid or msg_sid or from_num):
+            sms_missing.append("TWILIO_VERIFY_SERVICE_SID_OR_SENDER")
+
+    if override in ("demo", "supabase"):
+        sms_provider = override
+    elif sid and token and verify_sid:
+        sms_provider = "twilio_verify"
+    elif sid and token and (msg_sid or from_num):
+        sms_provider = "twilio_sms"
+    elif fast2sms:
+        sms_provider = "fast2sms"
+    elif os.getenv("SUPABASE_URL", "").strip() and os.getenv("SUPABASE_KEY", "").strip():
+        sms_provider = "supabase_auth"
+    else:
+        sms_provider = "unconfigured"
+
+    if override in ("demo", "supabase"):
+        email_provider = override
+    elif os.getenv("EMAIL_WEBHOOK_URL", "").strip():
+        email_provider = "email_webhook"
+    elif os.getenv("BREVO_API_KEY", "").strip():
+        email_provider = "brevo"
+    elif os.getenv("RESEND_API_KEY", "").strip():
+        email_provider = "resend"
+    elif os.getenv("SMTP_HOST", "").strip() and os.getenv("SMTP_USER", "").strip() and os.getenv("SMTP_PASS", "").strip():
+        email_provider = "smtp_with_supabase_fallback"
+    elif os.getenv("SUPABASE_URL", "").strip() and os.getenv("SUPABASE_KEY", "").strip():
+        email_provider = "supabase_auth"
+    else:
+        email_provider = "unconfigured"
+
+    return {
+        "sms_provider": sms_provider,
+        "sms_missing_vars": sms_missing,
+        "email_provider": email_provider,
+        "otp_provider_override": override,
+    }
 
 
 def _dispatch_twilio_verify_send(contact_value: str) -> str:
@@ -927,6 +1009,10 @@ def save_data(data: Dict[str, Any]):
         json.dump(data, f, indent=2, ensure_ascii=False)
 
 class Database:
+    @staticmethod
+    def get_otp_diagnostics() -> Dict[str, Any]:
+        return _get_otp_diagnostics_dict()
+
     @staticmethod
     def get_user() -> Dict[str, Any]:
         data = load_data()

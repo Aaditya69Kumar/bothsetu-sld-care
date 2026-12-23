@@ -968,7 +968,33 @@ def test_twilio_verify_and_messaging_sid():
         verification_ids.append(req2["verification_id"])
         assert twilio_calls[-1]["url"].endswith("/Accounts/AC_TEST_123/Messages.json")
         assert twilio_calls[-1]["params"]["MessagingServiceSid"] == "MG_TEST_999"
-        print("✓ Twilio Verify send/resend/check and MessagingServiceSid verified!")
+        diag_sms = db_mod.Database.get_otp_diagnostics()
+        assert diag_sms["sms_provider"] == "twilio_sms"
+        assert diag_sms["sms_missing_vars"] == []
+
+        # Partial Twilio env (e.g. Verify SID without SID/Token) must raise clear error instead of silent fallback
+        os.environ.pop("TWILIO_ACCOUNT_SID", None)
+        os.environ.pop("TWILIO_AUTH_TOKEN", None)
+        os.environ.pop("TWILIO_MESSAGING_SERVICE_SID", None)
+        os.environ["TWILIO_VERIFY_SERVICE_SID"] = "VA_ONLY_123"
+        diag_partial = db_mod.Database.get_otp_diagnostics()
+        assert "TWILIO_ACCOUNT_SID" in diag_partial["sms_missing_vars"]
+        assert "TWILIO_AUTH_TOKEN" in diag_partial["sms_missing_vars"]
+        try:
+            request_signup_otp(
+                SignupOtpRequest(
+                    name="Partial Twilio User",
+                    contact_type="phone",
+                    phone=f"+91955{ts % 10000000:07d}",
+                    password="password123",
+                    role="Parent",
+                )
+            )
+            raise AssertionError("Partial Twilio config should fail loudly")
+        except HTTPException as exc:
+            assert exc.status_code == 400
+            assert "TWILIO_ACCOUNT_SID" in str(exc.detail)
+        print("✓ Twilio Verify send/resend/check, MessagingServiceSid, and partial-config diagnostics verified!")
     finally:
         urllib.request.urlopen = orig_urlopen
         db_mod.supabase_client = orig_supabase
