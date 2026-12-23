@@ -20,6 +20,35 @@ import UserAvatar from './UserAvatar';
 const NativeWebView: React.ComponentType<any> | null =
   Platform.OS === 'web' ? null : require('react-native-webview').WebView;
 
+const APP_REFERER_ORIGIN = 'https://com.bodhsetu.app';
+
+function buildYouTubeEmbedHtml(videoId: string): string {
+  const safeId = videoId.replace(/[^a-zA-Z0-9_-]/g, '');
+  const embedSrc =
+    `https://www.youtube-nocookie.com/embed/${safeId}` +
+    `?autoplay=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1&origin=${encodeURIComponent(APP_REFERER_ORIGIN)}`;
+  return `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <style>
+      html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000000; overflow: hidden; }
+      iframe { width: 100%; height: 100%; border: 0; display: block; }
+    </style>
+  </head>
+  <body>
+    <iframe
+      src="${embedSrc}"
+      referrerpolicy="strict-origin-when-cross-origin"
+      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+      allowfullscreen
+    ></iframe>
+  </body>
+</html>`;
+}
+
 export interface VideoItem {
   id: string;
   title: string;
@@ -233,20 +262,30 @@ export default function HomeScreen() {
                 <View style={styles.playerWrap}>
                   {Platform.OS === 'web' ? (
                     React.createElement('iframe', {
-                      src: `https://www.youtube.com/embed/${activeVideo.id}?autoplay=1`,
+                      src: `https://www.youtube-nocookie.com/embed/${activeVideo.id}?autoplay=1&playsinline=1&rel=0`,
                       title: activeVideo.title,
+                      referrerPolicy: 'strict-origin-when-cross-origin',
                       allow:
-                        'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture',
+                        'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share',
                       allowFullScreen: true,
                       style: { width: '100%', height: '100%', border: 0 },
                     })
                   ) : NativeWebView ? (
                     <NativeWebView
-                      source={{ uri: `https://www.youtube.com/embed/${activeVideo.id}` }}
+                      key={activeVideo.id}
+                      originWhitelist={['*']}
+                      source={{
+                        html: buildYouTubeEmbedHtml(activeVideo.id),
+                        baseUrl: APP_REFERER_ORIGIN,
+                      }}
                       allowsFullscreenVideo
+                      allowsInlineMediaPlayback
+                      mediaPlaybackRequiresUserAction={false}
                       javaScriptEnabled
                       domStorageEnabled
-                      style={{ flex: 1 }}
+                      mixedContentMode="compatibility"
+                      setSupportMultipleWindows={false}
+                      style={{ flex: 1, backgroundColor: '#000000' }}
                     />
                   ) : null}
                 </View>
