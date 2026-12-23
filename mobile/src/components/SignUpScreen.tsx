@@ -11,7 +11,14 @@ import {
 import { AlertCircle, Check, ChevronLeft, Eye, EyeOff, Mail, Phone } from 'lucide-react-native';
 import { useStore } from '../store/useStore';
 import { confirmAction } from '../lib/alerts';
+import {
+  buildFullPhoneNumber,
+  CountryCodeOption,
+  DEFAULT_COUNTRY,
+  sanitizeLocalPhoneInput,
+} from '../lib/phone';
 import { COLORS } from '../theme';
+import CountryCodeBox from './CountryCodeBox';
 import HeaderLogo from './HeaderLogo';
 
 export default function SignUpScreen() {
@@ -20,6 +27,7 @@ export default function SignUpScreen() {
   const [contactType, setContactType] = useState<'email' | 'phone'>('email');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
+  const [selectedCountry, setSelectedCountry] = useState<CountryCodeOption>(DEFAULT_COUNTRY);
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -33,18 +41,19 @@ export default function SignUpScreen() {
       setErrorMessage('Please enter your full name.');
       return;
     }
+    let fullPhone = '';
     if (contactType === 'email') {
       if (!email.trim() || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim())) {
         setErrorMessage('Please enter a valid email address.');
         return;
       }
     } else {
-      const trimmedPhone = phone.trim();
-      const digits = trimmedPhone.replace(/\D/g, '');
-      if (!trimmedPhone.startsWith('+') || digits.length < 7 || digits.length > 15) {
-        setErrorMessage('Include country code starting with + (e.g. +91 98765 43210).');
+      const built = buildFullPhoneNumber(phone, selectedCountry);
+      if (built.error) {
+        setErrorMessage(built.error);
         return;
       }
+      fullPhone = built.e164;
     }
     if (password.length < 6) {
       setErrorMessage('Password must be at least 6 characters.');
@@ -60,7 +69,7 @@ export default function SignUpScreen() {
         name: fullName.trim(),
         contactType,
         email: contactType === 'email' ? email.trim() : '',
-        phone: contactType === 'phone' ? phone.trim() : '',
+        phone: contactType === 'phone' ? fullPhone : '',
         password,
         role,
       });
@@ -201,16 +210,26 @@ export default function SignUpScreen() {
           ) : (
             <View>
               <Text style={styles.label}>Phone number</Text>
-              <TextInput
-                value={phone}
-                onChangeText={setPhone}
-                placeholder="+91 98765 43210"
-                placeholderTextColor="#9CA3AF"
-                keyboardType="phone-pad"
-                style={styles.input}
-              />
+              <View style={styles.phoneInputRow}>
+                <CountryCodeBox
+                  selected={selectedCountry}
+                  onSelect={(opt) => {
+                    setSelectedCountry(opt);
+                    setPhone((prev) => sanitizeLocalPhoneInput(prev, opt));
+                  }}
+                />
+                <TextInput
+                  value={phone}
+                  onChangeText={(txt) => setPhone(sanitizeLocalPhoneInput(txt, selectedCountry))}
+                  placeholder={selectedCountry.placeholder}
+                  placeholderTextColor="#9CA3AF"
+                  keyboardType="phone-pad"
+                  maxLength={selectedCountry.digitsLength + 4}
+                  style={[styles.input, styles.phoneField]}
+                />
+              </View>
               <Text style={styles.phoneHint}>
-                Include country code starting with +, e.g. +91 98765 43210
+                Country code {selectedCountry.code} ({selectedCountry.country}) selected — enter your {selectedCountry.digitsLength}-digit number.
               </Text>
             </View>
           )}
@@ -372,6 +391,14 @@ const styles = StyleSheet.create({
     paddingVertical: 13,
     fontSize: 15,
     color: COLORS.text,
+  },
+  phoneInputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  phoneField: {
+    flex: 1,
   },
   pwWrap: { position: 'relative' },
   eyeBtn: { position: 'absolute', right: 16, top: 14 },
