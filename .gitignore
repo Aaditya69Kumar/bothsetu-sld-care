@@ -1,0 +1,47 @@
+# Excluded folders & local-only files not needed for Mobile + Backend deployment
+Bodh-Setu/
+frontend/
+extracted_assets/
+screenshots/
+*.docx
+start_server.py
+run_dev.bat
+run_dev.ps1
+README.md
+FEATURES.md
+
+# Secrets & environment files (never commit live keys)
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+
+# Backend runtime data & Python caches
+backend/data_store.json
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Mobile / Node / Expo build artifacts
+node_modules/
+**/node_modules/
+.expo/
+**/.expo/
+dist/
+web-build/
+*.hbc
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+*.apk
+*.aab
+*.ipa
+*.log
+.DS_Store
+Thumbs.db

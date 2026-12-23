@@ -1,0 +1,37 @@
+{
+  "expo": {
+    "name": "Bodh Setu",
+    "slug": "bodh-setu",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/bodh_setu_icon.png",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": true,
+    "splash": {
+      "image": "./assets/bodh_setu_icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#FBEAE0"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.bodhsetu.app"
+    },
+    "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/bodh_setu_icon.png",
+        "backgroundColor": "#FBEAE0"
+      },
+      "package": "com.bodhsetu.app"
+    },
+    "web": {
+      "bundler": "metro",
+      "favicon": "./assets/bodh_setu_icon.png"
+    },
+    "extra": {
+      "apiUrl": "http://127.0.0.1:8000"
+    },
+    "plugins": [
+      "expo-secure-store"
+    ]
+  }
+}
