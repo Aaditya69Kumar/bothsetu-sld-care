@@ -1,12 +1,21 @@
 import { Platform } from 'react-native';
+import appConfig from '../../app.json';
 import { getMemoryAuthToken, loadAuthToken } from './secureToken';
 
 // Android emulator uses 10.0.2.2 to reach host localhost; iOS simulator & web use 127.0.0.1
 const DEFAULT_HOST =
   Platform.OS === 'android' ? 'http://10.0.2.2:8000' : 'http://127.0.0.1:8000';
 
-export const API_BASE_URL =
-  process.env.EXPO_PUBLIC_API_URL || DEFAULT_HOST;
+const CONFIG_API_URL = (
+  (appConfig as { expo?: { extra?: { apiUrl?: string } } })?.expo?.extra
+    ?.apiUrl || ''
+).trim();
+
+export const API_BASE_URL = (
+  process.env.EXPO_PUBLIC_API_URL ||
+  CONFIG_API_URL ||
+  DEFAULT_HOST
+).replace(/\/+$/, '');
 
 export interface ApiResponse<T> {
   success: boolean;

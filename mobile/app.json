@@ -21,14 +21,15 @@
         "foregroundImage": "./assets/bodh_setu_icon.png",
         "backgroundColor": "#FBEAE0"
       },
-      "package": "com.bodhsetu.app"
+      "package": "com.bodhsetu.app",
+      "versionCode": 1
     },
     "web": {
       "bundler": "metro",
       "favicon": "./assets/bodh_setu_icon.png"
     },
     "extra": {
-      "apiUrl": "http://127.0.0.1:8000"
+      "apiUrl": "https://bothsetu-sld-care-backends.onrender.com"
     },
     "plugins": [
       "expo-secure-store"
