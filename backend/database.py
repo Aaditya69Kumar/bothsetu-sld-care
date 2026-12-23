@@ -115,7 +115,101 @@ def _generate_otp() -> str:
     return f"{secrets.randbelow(1000000):06d}"
 
 
-def _dispatch_email_smtp(contact_value: str, otp_code: str, user_name: str) -> None:
+def _build_otp_email_html(otp_code: str, user_name: str) -> str:
+    return f"""
+        <div style="font-family: Arial, sans-serif; max-width: 480px; margin: 0 auto; padding: 24px; background: #FAFDF9; border: 1px solid #DCE8D9; border-radius: 16px;">
+          <h2 style="color: #2D5A43; margin-top: 0;">Verify your BodhSetu account</h2>
+          <p style="color: #37493D; font-size: 15px;">Hi {user_name or 'there'},</p>
+          <p style="color: #37493D; font-size: 15px;">Use this 6-digit verification code to finish creating your account:</p>
+          <div style="font-size: 28px; font-weight: bold; letter-spacing: 6px; color: #1F2937; background: #FFFFFF; border: 1px solid #DCE5D8; border-radius: 12px; padding: 14px 20px; text-align: center; margin: 18px 0;">
+            {otp_code}
+          </div>
+          <p style="color: #5C6E61; font-size: 13px; margin-bottom: 0;">This code expires in {OTP_TTL_SECONDS // 60} minutes. Do not share it with anyone.</p>
+        </div>
+        """
+
+
+def _dispatch_email_resend(contact_value: str, otp_code: str, user_name: str) -> None:
+    api_key = os.getenv("RESEND_API_KEY", "").strip()
+    from_addr = (
+        os.getenv("RESEND_FROM", "").strip()
+        or os.getenv("SMTP_FROM", "").strip()
+        or "BodhSetu Team <onboarding@resend.dev>"
+    )
+    payload = json.dumps({
+        "from": from_addr,
+        "to": [contact_value],
+        "subject": "Your BodhSetu verification code",
+        "html": _build_otp_email_html(otp_code, user_name),
+        "text": (
+            f"Hi {user_name or 'there'},\n\n"
+            f"Your BodhSetu verification code is: {otp_code}\n\n"
+            f"This code expires in {OTP_TTL_SECONDS // 60} minutes.\n"
+        ),
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        "https://api.resend.com/emails",
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "User-Agent": "BodhSetu-API/1.0",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            resp.read()
+        print(f"[OTP] Sent Resend email OTP to {contact_value}")
+    except urllib.error.HTTPError as e:
+        err_text = e.read().decode("utf-8", errors="ignore")
+        raise ValueError(f"Email delivery failed via Resend: {err_text or e}")
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        raise ValueError(f"Network error contacting Resend email service: {e}")
+
+
+def _dispatch_email_brevo(contact_value: str, otp_code: str, user_name: str) -> None:
+    api_key = os.getenv("BREVO_API_KEY", "").strip()
+    sender_email = (
+        os.getenv("BREVO_SENDER_EMAIL", "").strip()
+        or os.getenv("SMTP_USER", "").strip()
+    )
+    sender_name = os.getenv("BREVO_SENDER_NAME", "").strip() or "BodhSetu Team"
+    if not sender_email:
+        raise ValueError("BREVO_SENDER_EMAIL (or SMTP_USER) must be set when using BREVO_API_KEY.")
+    payload = json.dumps({
+        "sender": {"name": sender_name, "email": sender_email},
+        "to": [{"email": contact_value, "name": user_name or contact_value}],
+        "subject": "Your BodhSetu verification code",
+        "htmlContent": _build_otp_email_html(otp_code, user_name),
+        "textContent": (
+            f"Hi {user_name or 'there'},\n\n"
+            f"Your BodhSetu verification code is: {otp_code}\n\n"
+            f"This code expires in {OTP_TTL_SECONDS // 60} minutes.\n"
+        ),
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        "https://api.brevo.com/v3/smtp/email",
+        data=payload,
+        headers={
+            "api-key": api_key,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            resp.read()
+        print(f"[OTP] Sent Brevo email OTP to {contact_value}")
+    except urllib.error.HTTPError as e:
+        err_text = e.read().decode("utf-8", errors="ignore")
+        raise ValueError(f"Email delivery failed via Brevo: {err_text or e}")
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        raise ValueError(f"Network error contacting Brevo email service: {e}")
+
+
+def _dispatch_email_smtp(contact_value: str, otp_code: str, user_name: str) -> bool:
     smtp_host = os.getenv("SMTP_HOST", "").strip()
     smtp_user = os.getenv("SMTP_USER", "").strip()
     smtp_pass = os.getenv("SMTP_PASS", "").strip()
@@ -131,30 +225,29 @@ def _dispatch_email_smtp(contact_value: str, otp_code: str, user_name: str) -> N
         f"Your BodhSetu verification code is: {otp_code}\n\n"
         f"This code expires in {OTP_TTL_SECONDS // 60} minutes.\n"
     )
-    msg.add_alternative(
-        f"""
-        <div style="font-family: Arial, sans-serif; max-width: 480px; margin: 0 auto; padding: 24px; background: #FAFDF9; border: 1px solid #DCE8D9; border-radius: 16px;">
-          <h2 style="color: #2D5A43; margin-top: 0;">Verify your BodhSetu account</h2>
-          <p style="color: #37493D; font-size: 15px;">Hi {user_name or 'there'},</p>
-          <p style="color: #37493D; font-size: 15px;">Use this 6-digit verification code to finish creating your account:</p>
-          <div style="font-size: 28px; font-weight: bold; letter-spacing: 6px; color: #1F2937; background: #FFFFFF; border: 1px solid #DCE5D8; border-radius: 12px; padding: 14px 20px; text-align: center; margin: 18px 0;">
-            {otp_code}
-          </div>
-          <p style="color: #5C6E61; font-size: 13px; margin-bottom: 0;">This code expires in {OTP_TTL_SECONDS // 60} minutes. Do not share it with anyone.</p>
-        </div>
-        """,
-        subtype="html",
-    )
-    if smtp_port == 465:
-        with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=15) as server:
-            server.login(smtp_user, smtp_pass)
-            server.send_message(msg)
-    else:
-        with smtplib.SMTP(smtp_host, smtp_port, timeout=15) as server:
-            server.starttls()
-            server.login(smtp_user, smtp_pass)
-            server.send_message(msg)
-    print(f"[OTP] Sent SMTP email OTP to {contact_value}")
+    msg.add_alternative(_build_otp_email_html(otp_code, user_name), subtype="html")
+    try:
+        if smtp_port == 465:
+            with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=6) as server:
+                server.login(smtp_user, smtp_pass)
+                server.send_message(msg)
+        else:
+            with smtplib.SMTP(smtp_host, smtp_port, timeout=6) as server:
+                server.starttls()
+                server.login(smtp_user, smtp_pass)
+                server.send_message(msg)
+        print(f"[OTP] Sent SMTP email OTP to {contact_value}")
+        return True
+    except smtplib.SMTPAuthenticationError as auth_err:
+        raise ValueError(
+            "Email SMTP login failed. Check SMTP_USER and Gmail App Password (SMTP_PASS) in environment settings."
+        ) from auth_err
+    except (OSError, TimeoutError, smtplib.SMTPConnectError, smtplib.SMTPServerDisconnected) as net_err:
+        # Many free cloud hosts (including Render Free) block outbound SMTP ports 25/465/587.
+        print(f"[OTP] Direct SMTP unavailable ({net_err}); falling back to HTTPS/Supabase OTP.")
+        return False
+    except smtplib.SMTPException as smtp_err:
+        raise ValueError(f"Email delivery failed: {smtp_err}") from smtp_err
 
 
 def _dispatch_sms_twilio(contact_value: str, otp_code: str) -> None:
@@ -187,6 +280,8 @@ def _dispatch_sms_twilio(contact_value: str, otp_code: str) -> None:
         except Exception:
             err_msg = err_text or str(e)
         raise ValueError(f"SMS delivery failed via Twilio: {err_msg}")
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        raise ValueError(f"Network error contacting Twilio SMS service: {e}")
 
 
 def _dispatch_sms_fast2sms(contact_value: str, otp_code: str) -> None:
@@ -221,6 +316,8 @@ def _dispatch_sms_fast2sms(contact_value: str, otp_code: str) -> None:
     except urllib.error.HTTPError as e:
         err_text = e.read().decode("utf-8", errors="ignore")
         raise ValueError(f"SMS delivery failed via Fast2SMS: {err_text or e}")
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        raise ValueError(f"Network error contacting Fast2SMS service: {e}")
 
 
 def _allow_demo_otp() -> bool:
@@ -267,12 +364,18 @@ def _dispatch_local_otp(contact_type: str, contact_value: str, otp_code: str, us
         return None
 
     if contact_type == "email":
+        if os.getenv("BREVO_API_KEY", "").strip():
+            _dispatch_email_brevo(contact_value, otp_code, user_name)
+            return "email", None
+        if os.getenv("RESEND_API_KEY", "").strip():
+            _dispatch_email_resend(contact_value, otp_code, user_name)
+            return "email", None
         smtp_host = os.getenv("SMTP_HOST", "").strip()
         smtp_user = os.getenv("SMTP_USER", "").strip()
         smtp_pass = os.getenv("SMTP_PASS", "").strip()
         if smtp_host and smtp_user and smtp_pass:
-            _dispatch_email_smtp(contact_value, otp_code, user_name)
-            return "email", None
+            if _dispatch_email_smtp(contact_value, otp_code, user_name):
+                return "email", None
         return None
 
     sid = os.getenv("TWILIO_ACCOUNT_SID", "").strip()

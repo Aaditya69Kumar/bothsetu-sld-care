@@ -84,6 +84,8 @@ def sign_up(payload: UserCreate):
         return {"token": token, "user": new_user}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Could not create account: {e}")
 
 @app.post("/api/auth/signup/request-otp")
 def request_signup_otp(payload: SignupOtpRequest):
@@ -91,6 +93,8 @@ def request_signup_otp(payload: SignupOtpRequest):
         return Database.request_signup_otp(payload.model_dump())
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Could not send OTP: {e}")
 
 @app.post("/api/auth/signup/resend-otp")
 def resend_signup_otp(payload: SignupOtpResend):
@@ -98,6 +102,8 @@ def resend_signup_otp(payload: SignupOtpResend):
         return Database.resend_signup_otp(payload.verification_id)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Could not resend OTP: {e}")
 
 @app.post("/api/auth/signup/verify-otp")
 def verify_signup_otp(payload: SignupOtpVerify):
@@ -107,6 +113,8 @@ def verify_signup_otp(payload: SignupOtpVerify):
         return {"token": token, "user": new_user}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"OTP verification failed: {e}")
 
 @app.put("/api/auth/profile")
 def update_profile(payload: UserUpdate, authorization: Optional[str] = Header(default=None)):

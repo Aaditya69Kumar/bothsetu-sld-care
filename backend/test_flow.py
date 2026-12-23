@@ -678,9 +678,67 @@ def test_persistent_non_expiring_login_session():
         _cleanup_test_artifacts(emails=[uemail], phones=[], child_names=[], verification_ids=[])
 
 
+def test_blocked_smtp_falls_back_cleanly():
+    import smtplib
+    from types import SimpleNamespace
+    ts = int(time.time() * 1000)
+    fallback_email = f"smtp_blocked_{ts}@bodhsetu.org"
+    orig_supabase = db_mod.supabase_client
+    orig_factory = db_mod._new_supabase_auth_client
+    orig_smtp = smtplib.SMTP
+    orig_host = os.environ.get("SMTP_HOST")
+    orig_user = os.environ.get("SMTP_USER")
+    orig_pass = os.environ.get("SMTP_PASS")
+    orig_provider = os.environ.get("OTP_PROVIDER")
+    verification_ids = []
+
+    class BlockedSMTP:
+        def __init__(self, *a, **kw):
+            raise TimeoutError("Simulated Render blocked port 587")
+
+    class FakeAuth:
+        def sign_up(self, payload):
+            return SimpleNamespace(user=SimpleNamespace(id="33333333-3333-4333-8333-333333333333", identities=[{"id": "1"}]), session=None)
+
+    try:
+        db_mod.supabase_client = None
+        os.environ["SMTP_HOST"] = "smtp.gmail.com"
+        os.environ["SMTP_USER"] = "sender@gmail.com"
+        os.environ["SMTP_PASS"] = "dummy-app-pass"
+        os.environ.pop("OTP_PROVIDER", None)
+        smtplib.SMTP = BlockedSMTP
+        db_mod._new_supabase_auth_client = lambda: SimpleNamespace(auth=FakeAuth())
+
+        print("\n=== 12. VERIFY BLOCKED SMTP FALLS BACK CLEANLY WITHOUT 500 ERROR ===")
+        res = request_signup_otp(
+            SignupOtpRequest(
+                name="Render Fallback User",
+                contact_type="email",
+                email=fallback_email,
+                password="secret123",
+                role="Parent",
+            )
+        )
+        verification_ids.append(res["verification_id"])
+        assert res["delivery_mode"] == "supabase_email"
+        assert res["dev_otp"] is None
+        print("✓ Blocked SMTP gracefully fell back to HTTPS Supabase Auth without 500 error!")
+    finally:
+        smtplib.SMTP = orig_smtp
+        db_mod._new_supabase_auth_client = orig_factory
+        db_mod.supabase_client = orig_supabase
+        for k, v in [("SMTP_HOST", orig_host), ("SMTP_USER", orig_user), ("SMTP_PASS", orig_pass), ("OTP_PROVIDER", orig_provider)]:
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        _cleanup_test_artifacts(emails=[fallback_email], phones=[], child_names=[], verification_ids=verification_ids)
+
+
 if __name__ == "__main__":
     test_full_flow()
     test_otp_email_and_phone_auth()
     test_supabase_auth_otp_pipeline()
     test_games_progress_and_history()
     test_persistent_non_expiring_login_session()
+    test_blocked_smtp_falls_back_cleanly()
